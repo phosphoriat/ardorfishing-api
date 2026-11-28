@@ -1,0 +1,2082 @@
+{
+  "openapi": "3.2.0",
+  "info": {
+    "title": "ArdorFishing — Seller Integration API",
+    "version": "1.1.0",
+    "description": "REST API для работы с товарами продавца из его учётной системы (push-модель): создание,\nизменение и удаление товаров, обновление цен, активности и остатков. Альтернатива — загрузка\nYML-фида, у продавца одновременно может работать только одна модель.\n\n## Как начать\n1. В панели продавца откройте раздел **Интеграция**, выберите модель **REST API** и сохраните.\n2. В блоке **API-ключи** создайте ключ с нужными правами. Полный ключ показывается один раз — сохраните его.\n3. Проверьте ключ запросом `GET /ping`.\n\n## Аутентификация\nКлюч передаётся в заголовке `X-Api-Key` или `Authorization: Bearer <ключ>`.\nФормат ключа: `afk_<8 символов>_<40 символов>`. Ключ работает, только пока у продавца\nвключена модель REST API.\n\nAPI-ключи создаются в разделе [«Интеграция»](https://seller.ardorfishing.com/integration) панели продавца.\n\n| Право | Что разрешает |\n|---|---|\n| `products:write` | создание, изменение и удаление товаров; цены, зачёркнутые цены и активность |\n| `stocks:write` | физические остатки на складах |\n\n## Что обновляется\nТовары сопоставляются по артикулу (SKU) без учёта регистра.\n* `POST /products` и `POST /stocks` меняют только **существующие** товары: цены, активность, остатки.\n  Неизвестный артикул пропускается с проблемой `sku_not_found`.\n* `POST /products/import` создаёт новые товары и заменяет содержимое существующих: название,\n  описание, категорию, бренд, характеристики, фото, габариты, цену, группировку по моделям.\n* `DELETE /products` удаляет товары.\n\n## Создание и изменение товаров\n`POST /products/import` работает как загрузка Excel в панели продавца: те же проверки, правила\nгруппировки по моделям, цветам и размерам и те же сообщения об ошибках. Запрос ставится в очередь\nи сразу возвращает `202` с ID импорта. Фото скачиваются по ссылкам, поэтому обработка пачки\nможет занять несколько минут.\n\nСтатус и результат по каждой позиции — в `GET /imports/{import}`: опрашивайте его, пока `status`\nне станет `completed` или `failed`. Импорт виден и в разделе «Импорты товаров» панели продавца.\n\nОшибка в одной позиции не мешает остальным. Тексты ошибок общие с импортом Excel, поэтому\nв них упоминается «строка»: это номер позиции в `items`, начиная с 1 (поле `index` в результате).\n\n## Удаление товаров\n`DELETE /products` удаляет товары сразу. Товар, по которому уже были заказы, не удаляется:\nпо нему приходит проблема `has_orders`, а снять его с продажи можно через `is_active: false`.\nКарточка, у которой не осталось товаров, удаляется вместе с фото.\n\n## Модель остатков\n* `quantity` — физический остаток на складе продавца, **включая** единицы оплаченных заказов,\n  которые ещё не переданы перевозчику. Его можно перезаписывать снимком из учётной системы.\n* `reserved` — единицы заказов, ещё не переданных перевозчику. Ведётся площадкой, через API не меняется.\n* Доступно к продаже: `max(0, quantity − reserved)`.\n* При передаче отправления перевозчику площадка уменьшает и `quantity`, и `reserved` на количество в заказе.\n\n## Частичный успех\nПакет применяется настолько, насколько возможно: проблемы отдельных позиций возвращаются\nв `issues`, остальные позиции применяются. Структурно неверный запрос (типы, лимиты)\nотклоняется целиком с кодом 422.\n\n## Полная выгрузка и деактивация отсутствующих\nБез `session_id` каждый запрос — частичное обновление. Чтобы передать полный снимок каталога,\nоткройте сессию, отправьте все позиции пачками с её `session_id` и завершите сессию.\nЕсли у продавца включён флаг «Деактивировать всё, чего нет в выгрузке», при завершении\nактивные товары, не упомянутые ни в одной пачке сессии, снимаются с продажи.\nЗащита: ничего не деактивируется, если сессия пустая или из неё пропало больше 50 %\nактивных товаров. Снятые так товары возвращаются в продажу автоматически при следующем упоминании.\n\n## Лимиты\n* До 1000 позиций в одном запросе.\n* До 120 запросов в минуту на продавца (на все ключи вместе).\n* Сессия живёт 6 часов с момента открытия.\n\n## Язык сообщений\nЗаголовок `X-Locale: ru` или `X-Locale: en` (по умолчанию — русский).\n"
+  },
+  "servers": [
+    {
+      "url": "https://api.ardorfishing.com/seller-integration/v1",
+      "description": "Боевой сервер"
+    },
+    {
+      "url": "https://dev-api.ardorfishing.com/seller-integration/v1",
+      "description": "Тестовый сервер"
+    }
+  ],
+  "security": [
+    {
+      "ApiKeyHeader": []
+    },
+    {
+      "BearerKey": []
+    }
+  ],
+  "tags": [
+    {
+      "name": "Service",
+      "description": "Проверка ключа и чтение текущего состояния"
+    },
+    {
+      "name": "Updates",
+      "description": "Обновление цен, активности и остатков"
+    },
+    {
+      "name": "Catalog",
+      "description": "Создание, изменение и удаление товаров"
+    },
+    {
+      "name": "Sessions",
+      "description": "Полная выгрузка каталога пачками"
+    }
+  ],
+  "paths": {
+    "/ping": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "operationId": "ping",
+        "summary": "Проверить ключ",
+        "description": "Возвращает продавца, права ключа, склады и лимиты. Подходит любой действующий ключ.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ключ действителен",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PingResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      }
+    },
+    "/products": {
+      "get": {
+        "tags": [
+          "Service"
+        ],
+        "operationId": "listProducts",
+        "summary": "Текущее состояние товаров",
+        "description": "Цены, активность и остатки по складам с резервами. Удобно для сверки с учётной системой.\nПодходит любой действующий ключ.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "name": "sku[]",
+            "in": "query",
+            "description": "Фильтр по артикулам, до 1000 значений",
+            "required": false,
+            "style": "form",
+            "explode": true,
+            "schema": {
+              "type": "array",
+              "maxItems": 1000,
+              "items": {
+                "type": "string",
+                "maxLength": 64
+              }
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Страница товаров",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProductsListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "Updates"
+        ],
+        "operationId": "updateProducts",
+        "summary": "Обновить цены и активность",
+        "description": "Требуется право `products:write`.\n\n* `price` — новая цена. Не передана — цена не меняется.\n* `old_price` — зачёркнутая цена. `null` убирает её, отсутствие поля оставляет как есть.\n  Если она не больше цены, зачёркнутая цена убирается с предупреждением `old_price_not_greater`, а цена применяется.\n* `is_active` — явное решение вашей системы: включить или снять товар с продажи.\n  Такое решение окончательное, деактивация по полной выгрузке его не переопределяет.\n\nПозиция только с `sku` допустима: в сессии она отмечает товар как присутствующий в выгрузке.\nЕсли артикул повторяется в одном запросе, применяется первое вхождение.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductsBatchRequest"
+              },
+              "examples": {
+                "prices": {
+                  "summary": "Цены и активность",
+                  "value": {
+                    "items": [
+                      {
+                        "sku": "ABC-123",
+                        "price": 1990,
+                        "old_price": 2490
+                      },
+                      {
+                        "sku": "ABC-124",
+                        "price": 990,
+                        "old_price": null
+                      },
+                      {
+                        "sku": "ABC-125",
+                        "is_active": false
+                      }
+                    ]
+                  }
+                },
+                "inSession": {
+                  "summary": "Пачка полной выгрузки",
+                  "value": {
+                    "session_id": 412,
+                    "items": [
+                      {
+                        "sku": "ABC-123",
+                        "price": 1990
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Пакет обработан (возможно, частично — смотрите `issues`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchResponse"
+                },
+                "example": {
+                  "run_id": 1051,
+                  "session_id": null,
+                  "stats": {
+                    "received": 3,
+                    "unknown": 1,
+                    "invalid": 0,
+                    "duplicates": 0,
+                    "prices_updated": 1,
+                    "stocks_updated": 0,
+                    "activated": 0,
+                    "deactivated": 1,
+                    "reactivated": 0
+                  },
+                  "issues": [
+                    {
+                      "sku": "ABC-124",
+                      "code": "sku_not_found",
+                      "message": "Товар с таким артикулом не найден у продавца."
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionNotOpen"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "deleteProducts",
+        "summary": "Удалить товары",
+        "description": "Требуется право `products:write`.\n\nТовары удаляются сразу. Повторы артикулов в запросе учитываются один раз.\n* Товар, по которому были заказы, не удаляется — проблема `has_orders`.\n  Снять его с продажи можно через `POST /products` с `is_active: false`.\n* Неизвестный артикул пропускается — проблема `sku_not_found`.\n* Карточка, у которой не осталось товаров, удаляется вместе с фото.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductsDeleteRequest"
+              },
+              "example": {
+                "sku": [
+                  "ABC-123",
+                  "ABC-124",
+                  "ABC-125"
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Запрос обработан (возможно, частично — смотрите `issues`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeleteResponse"
+                },
+                "example": {
+                  "stats": {
+                    "received": 3,
+                    "deleted": 1,
+                    "unknown": 1,
+                    "failed": 1
+                  },
+                  "issues": [
+                    {
+                      "sku": "ABC-125",
+                      "code": "sku_not_found",
+                      "message": "Товар с таким артикулом не найден у продавца."
+                    },
+                    {
+                      "sku": "ABC-124",
+                      "code": "has_orders",
+                      "message": "По товару есть заказы, его нельзя удалить — снимите его с продажи (is_active = false)."
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      }
+    },
+    "/products/import": {
+      "post": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "importProducts",
+        "summary": "Создать или изменить товары",
+        "description": "Требуется право `products:write`.\n\nСоздаёт товары с новыми артикулами и **полностью заменяет** содержимое существующих — как\nзагрузка Excel в панели продавца. Запрос ставится в очередь и возвращает `202` с ID импорта;\nрезультат по каждой позиции — в `GET /imports/{import}`.\n\nОбязательные поля: `sku`, `name`, `category`, `brand`, `width`, `height`, `length`, `weight`, `price`.\n\nПоля, которые можно не передавать:\n* `quantity` — не передан: остаток не меняется. Остаток записывается на основной склад;\n  на другие склады — через `POST /stocks`.\n* `is_active` — не передан: у существующего товара активность не меняется, новый создаётся\n  снятым с продажи.\n* `images` — не передан или пустой: фото карточки не меняются. Передан — фото карточки заменяются.\n* `variant_group` — не передан: группировка товара не меняется; `null` выводит товар из группы.\n* `description`, `characteristics`, `old_price` — не переданы: очищаются (содержимое заменяется целиком).\n\nПозиции с одинаковыми `variant_group` и `variant_label` образуют одну карточку, каждая позиция —\nотдельный размер со своим артикулом, ценой, габаритами и остатком. Название, описание, категорию,\nбренд, характеристики и фото карточка берёт из первой своей позиции в запросе.\n\nСтруктура запроса (типы, лимиты) проверяется сразу — при ошибке `422`. Остальные проверки\n(формат артикула, категория, бренд, размерная сетка, повторы) выполняются по каждой позиции\nпри обработке, ошибка одной позиции не мешает остальным.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductsImportRequest"
+              },
+              "examples": {
+                "simple": {
+                  "summary": "Отдельный товар",
+                  "value": {
+                    "items": [
+                      {
+                        "sku": "ROD-210-ML",
+                        "name": "Спиннинг Pro 2.10 м",
+                        "description": "Лёгкий спиннинг для ловли на джиг.",
+                        "category": "spinning-rods",
+                        "brand": "shimano",
+                        "characteristics": {
+                          "Длина": "2.10 м",
+                          "Тест": "5–21 г"
+                        },
+                        "images": [
+                          "https://cdn.example.com/rod-210-ml/1.jpg",
+                          "https://cdn.example.com/rod-210-ml/2.jpg"
+                        ],
+                        "width": 60,
+                        "height": 60,
+                        "length": 1120,
+                        "weight": 450,
+                        "price": 8990,
+                        "old_price": 10990,
+                        "quantity": 12,
+                        "is_active": true
+                      }
+                    ]
+                  }
+                },
+                "sizes": {
+                  "summary": "Карточка с размерами",
+                  "value": {
+                    "items": [
+                      {
+                        "sku": "JKT-01-GRN-M",
+                        "name": "Куртка Storm",
+                        "category": "jackets",
+                        "brand": "norfin",
+                        "variant_group": "jkt-storm",
+                        "variant_label": "Зелёный",
+                        "variant_size": "M",
+                        "images": [
+                          "https://cdn.example.com/jkt/green.jpg"
+                        ],
+                        "width": 300,
+                        "height": 100,
+                        "length": 400,
+                        "weight": 900,
+                        "price": 7490
+                      },
+                      {
+                        "sku": "JKT-01-GRN-L",
+                        "name": "Куртка Storm",
+                        "category": "jackets",
+                        "brand": "norfin",
+                        "variant_group": "jkt-storm",
+                        "variant_label": "Зелёный",
+                        "variant_size": "L",
+                        "width": 300,
+                        "height": 100,
+                        "length": 400,
+                        "weight": 950,
+                        "price": 7490
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Импорт поставлен в очередь",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "import"
+                  ],
+                  "properties": {
+                    "import": {
+                      "$ref": "#/components/schemas/ProductImport"
+                    }
+                  }
+                },
+                "example": {
+                  "import": {
+                    "id": 3107,
+                    "status": "processing",
+                    "total_items": 2,
+                    "imported_count": 0,
+                    "failed_count": 0,
+                    "warned_count": 0,
+                    "error": null,
+                    "created_at": "2026-11-28T10:15:00.000000Z",
+                    "started_at": "2026-11-28T10:15:00.000000Z",
+                    "finished_at": null
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/WarehouseNotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      }
+    },
+    "/imports/{import}": {
+      "get": {
+        "tags": [
+          "Catalog"
+        ],
+        "operationId": "showImport",
+        "summary": "Состояние импорта",
+        "description": "Статус импорта и результат по каждой позиции. Подходит любой действующий ключ.\nДоступны импорты продавца, в том числе загруженные файлом в панели продавца.\n\nИмпорт завершён, когда `status` — `completed` (по позициям смотрите `items`) или `failed`\n(импорт не выполнен целиком, причина — в `error`).\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/ImportId"
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "Только позиции с этим статусом",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "pending",
+                "imported",
+                "failed"
+              ]
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "default": 1
+            }
+          },
+          {
+            "name": "per_page",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000,
+              "default": 1000
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Импорт",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ImportResponse"
+                },
+                "example": {
+                  "import": {
+                    "id": 3107,
+                    "status": "completed",
+                    "total_items": 2,
+                    "processed_items": 2,
+                    "imported_count": 1,
+                    "failed_count": 1,
+                    "warned_count": 1,
+                    "error": null,
+                    "created_at": "2026-11-28T10:15:00.000000Z",
+                    "started_at": "2026-11-28T10:15:00.000000Z",
+                    "finished_at": "2026-11-28T10:16:12.000000Z"
+                  },
+                  "items": [
+                    {
+                      "index": 1,
+                      "sku": "JKT-01-GRN-M",
+                      "status": "imported",
+                      "product_number": "000000048213",
+                      "error": null,
+                      "warnings": [
+                        "Не удалось загрузить изображения. https://cdn.example.com/jkt/green.jpg — домен cdn.example.com не найден"
+                      ]
+                    },
+                    {
+                      "index": 2,
+                      "sku": "JKT-01-GRN-L",
+                      "status": "failed",
+                      "product_number": null,
+                      "error": "Недопустимый размер. Доступные размеры: XS, S, M, XL",
+                      "warnings": []
+                    }
+                  ],
+                  "pagination": {
+                    "total": 2,
+                    "per_page": 1000,
+                    "current_page": 1,
+                    "last_page": 1
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ImportNotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      }
+    },
+    "/stocks": {
+      "post": {
+        "tags": [
+          "Updates"
+        ],
+        "operationId": "updateStocks",
+        "summary": "Обновить остатки",
+        "description": "Требуется право `stocks:write`.\n\n`quantity` — физический остаток на складе, **включая** единицы оплаченных заказов, ещё не\nпереданных перевозчику. Площадка держит такие единицы в резерве и продаёт `quantity − reserved`.\nЕсли переданный остаток меньше резерва, он всё равно применяется, а в `issues` приходит\nпредупреждение `quantity_below_reserved`: проверьте оплаченные заказы по этому товару.\n\n`warehouse` — код склада из `GET /ping`. Не передан — используется основной склад продавца.\nОдин артикул можно передать для разных складов в одном запросе.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StocksBatchRequest"
+              },
+              "example": {
+                "items": [
+                  {
+                    "sku": "ABC-123",
+                    "quantity": 12
+                  },
+                  {
+                    "sku": "ABC-124",
+                    "quantity": 0,
+                    "warehouse": "MSK-1"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Пакет обработан (возможно, частично — смотрите `issues`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchResponse"
+                },
+                "example": {
+                  "run_id": 1052,
+                  "session_id": null,
+                  "stats": {
+                    "received": 2,
+                    "unknown": 0,
+                    "invalid": 0,
+                    "duplicates": 0,
+                    "prices_updated": 0,
+                    "stocks_updated": 2,
+                    "activated": 0,
+                    "deactivated": 0,
+                    "reactivated": 0
+                  },
+                  "issues": [
+                    {
+                      "sku": "ABC-123",
+                      "code": "quantity_below_reserved",
+                      "message": "Остаток 12 меньше зарезервированного под оплаченные заказы (14)."
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionNotOpen"
+          },
+          "422": {
+            "$ref": "#/components/responses/ValidationError"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      }
+    },
+    "/sessions": {
+      "post": {
+        "tags": [
+          "Sessions"
+        ],
+        "operationId": "openSession",
+        "summary": "Открыть сессию полной выгрузки",
+        "description": "Требуется право `products:write` или `stocks:write`.\nСессия живёт 6 часов. У продавца одновременно открыта одна сессия:\nновая отменяет предыдущую незавершённую.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Сессия открыта",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "session"
+                  ],
+                  "properties": {
+                    "session": {
+                      "$ref": "#/components/schemas/Session"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      }
+    },
+    "/sessions/{session}": {
+      "get": {
+        "tags": [
+          "Sessions"
+        ],
+        "operationId": "showSession",
+        "summary": "Состояние сессии",
+        "description": "Счётчики и найденные проблемы (до 200 записей). Требуется право `products:write` или `stocks:write`.",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/SessionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Сессия",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "session"
+                  ],
+                  "properties": {
+                    "session": {
+                      "$ref": "#/components/schemas/SessionWithIssues"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/SessionNotFound"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      }
+    },
+    "/sessions/{session}/complete": {
+      "post": {
+        "tags": [
+          "Sessions"
+        ],
+        "operationId": "completeSession",
+        "summary": "Завершить сессию",
+        "description": "Требуется право `products:write` или `stocks:write`.\nЕсли у продавца включён флаг «Деактивировать всё, чего нет в выгрузке», активные товары,\nне упомянутые ни в одной пачке сессии (ни в `/products`, ни в `/stocks`), снимаются с продажи.\nРезультат — в поле `deactivation`.\n",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Locale"
+          },
+          {
+            "$ref": "#/components/parameters/SessionId"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Сессия завершена",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "session",
+                    "deactivation"
+                  ],
+                  "properties": {
+                    "session": {
+                      "$ref": "#/components/schemas/SessionWithIssues"
+                    },
+                    "deactivation": {
+                      "$ref": "#/components/schemas/DeactivationResult"
+                    }
+                  }
+                },
+                "example": {
+                  "session": {
+                    "id": 412,
+                    "created_at": "2026-11-21T09:00:00.000000Z",
+                    "source": "api",
+                    "status": "completed",
+                    "is_snapshot": true,
+                    "stats": {
+                      "received": 2380,
+                      "unknown": 4,
+                      "invalid": 0,
+                      "duplicates": 0,
+                      "prices_updated": 112,
+                      "stocks_updated": 948,
+                      "activated": 0,
+                      "deactivated": 17,
+                      "reactivated": 3
+                    },
+                    "issues": [],
+                    "issues_count": 0,
+                    "error": null,
+                    "started_at": "2026-11-21T09:00:00.000000Z",
+                    "finished_at": "2026-11-21T09:07:41.000000Z",
+                    "expires_at": "2026-11-21T15:00:00.000000Z"
+                  },
+                  "deactivation": {
+                    "deactivated": 17,
+                    "skipped": null
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/SessionNotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/SessionNotOpen"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "503": {
+            "$ref": "#/components/responses/Maintenance"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "ApiKeyHeader": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Api-Key",
+        "description": "Ключ из панели продавца: afk_xxxxxxxx_<40 символов>"
+      },
+      "BearerKey": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Тот же ключ в заголовке Authorization"
+      }
+    },
+    "parameters": {
+      "Locale": {
+        "name": "X-Locale",
+        "in": "header",
+        "required": false,
+        "description": "Язык сообщений об ошибках и проблемах",
+        "schema": {
+          "type": "string",
+          "enum": [
+            "ru",
+            "en"
+          ],
+          "default": "ru"
+        }
+      },
+      "SessionId": {
+        "name": "session",
+        "in": "path",
+        "required": true,
+        "description": "ID сессии из ответа `POST /sessions`",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "ImportId": {
+        "name": "import",
+        "in": "path",
+        "required": true,
+        "description": "ID импорта из ответа `POST /products/import`",
+        "schema": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "Ключ не передан (`api_key_missing`), не найден (`api_key_invalid`),\nотозван (`api_key_revoked`) или истёк (`api_key_expired`).\n",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "API-ключ отозван.",
+              "type": "api_key_revoked"
+            }
+          }
+        }
+      },
+      "Forbidden": {
+        "description": "У продавца не включена модель REST API (`integration_mode_not_api`)\nили у ключа нет нужного права (`api_key_scope_missing`).\n",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "У API-ключа нет нужного права: stocks:write.",
+              "type": "api_key_scope_missing"
+            }
+          }
+        }
+      },
+      "SessionNotFound": {
+        "description": "Сессия не найдена или принадлежит другому продавцу",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "Сессия не найдена.",
+              "type": "session_not_found"
+            }
+          }
+        }
+      },
+      "SessionNotOpen": {
+        "description": "Сессия уже завершена, отменена или истекла — откройте новую",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "Сессия уже завершена, отменена или истекла.",
+              "type": "session_not_open"
+            }
+          }
+        }
+      },
+      "ImportNotFound": {
+        "description": "Импорт не найден или принадлежит другому продавцу",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "Импорт не найден.",
+              "type": "import_not_found"
+            }
+          }
+        }
+      },
+      "WarehouseNotFound": {
+        "description": "У продавца не создан склад — создайте его в панели продавца",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "У продавца не создан склад",
+              "type": "warehouse_not_found"
+            }
+          }
+        }
+      },
+      "ValidationError": {
+        "description": "Запрос структурно неверен (типы полей, лимиты) и отклонён целиком",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ValidationError"
+            },
+            "example": {
+              "message": "Поле items.0.price должно быть не меньше 0,01.",
+              "errors": {
+                "items.0.price": [
+                  "Поле items.0.price должно быть не меньше 0,01."
+                ]
+              }
+            }
+          }
+        }
+      },
+      "TooManyRequests": {
+        "description": "Превышен лимит 120 запросов в минуту на продавца — подождите и повторите",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            },
+            "example": {
+              "error": "Слишком много запросов, повторите позже.",
+              "type": "too_many_requests"
+            }
+          }
+        }
+      },
+      "Maintenance": {
+        "description": "Технические работы. Повторите после паузы из заголовка `Retry-After` (секунды)",
+        "headers": {
+          "Retry-After": {
+            "schema": {
+              "type": "integer",
+              "examples": [
+                600
+              ]
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "error": {
+                  "type": "string",
+                  "examples": [
+                    "maintenance"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": [
+          "error",
+          "type"
+        ],
+        "properties": {
+          "error": {
+            "type": "string",
+            "description": "Сообщение на языке из X-Locale"
+          },
+          "type": {
+            "type": "string",
+            "description": "Машиночитаемый код ошибки",
+            "enum": [
+              "api_key_missing",
+              "api_key_invalid",
+              "api_key_revoked",
+              "api_key_expired",
+              "integration_mode_not_api",
+              "api_key_scope_missing",
+              "too_many_requests",
+              "session_not_found",
+              "session_not_open",
+              "import_not_found",
+              "warehouse_not_found"
+            ]
+          }
+        }
+      },
+      "ValidationError": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          },
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "Sku": {
+        "type": "string",
+        "maxLength": 64,
+        "description": "Артикул товара продавца. Сравнивается без учёта регистра, пробелы по краям отбрасываются",
+        "examples": [
+          "ABC-123"
+        ]
+      },
+      "ProductsBatchRequest": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "session_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "ID открытой сессии. Не передан — разовое частичное обновление"
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/ProductItem"
+            }
+          }
+        }
+      },
+      "ProductItem": {
+        "type": "object",
+        "required": [
+          "sku"
+        ],
+        "properties": {
+          "sku": {
+            "$ref": "#/components/schemas/Sku"
+          },
+          "price": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 99999999,
+            "description": "Цена в рублях",
+            "examples": [
+              1990
+            ]
+          },
+          "old_price": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 99999999,
+            "description": "Зачёркнутая цена в рублях. null — убрать",
+            "examples": [
+              2490
+            ]
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Явно включить или снять товар с продажи"
+          }
+        }
+      },
+      "ProductsImportRequest": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/ProductImportItem"
+            }
+          }
+        }
+      },
+      "ProductImportItem": {
+        "type": "object",
+        "required": [
+          "sku",
+          "name",
+          "category",
+          "brand",
+          "width",
+          "height",
+          "length",
+          "weight",
+          "price"
+        ],
+        "properties": {
+          "sku": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Артикул: заглавная латиница, цифры и дефис, от 3 до 40 символов. Строчные буквы\nпереводятся в заглавные. Существующий артикул — товар изменяется, новый — создаётся\n",
+            "examples": [
+              "ROD-210-ML"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Название товара"
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 65535,
+            "description": "Описание. Не передано — очищается"
+          },
+          "category": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Внутренний код категории или её название",
+            "examples": [
+              "spinning-rods"
+            ]
+          },
+          "brand": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "Внутренний код бренда или его название",
+            "examples": [
+              "shimano"
+            ]
+          },
+          "characteristics": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "maxProperties": 30,
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number"
+              ]
+            },
+            "description": "Характеристики «название → значение». Не переданы — очищаются",
+            "examples": [
+              {
+                "Длина": "2.10 м",
+                "Тест": "5–21 г"
+              }
+            ]
+          },
+          "images": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "maxItems": 10,
+            "items": {
+              "type": "string",
+              "format": "uri",
+              "maxLength": 2048
+            },
+            "description": "Ссылки на изображения (JPEG, PNG, WebP, до 5 МБ). Передаются только в первой позиции карточки.\nНе переданы — фото карточки не меняются. Не скачавшееся фото не мешает сохранить товар,\nо нём приходит предупреждение\n"
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000,
+            "description": "Ширина в упаковке, мм"
+          },
+          "height": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000,
+            "description": "Высота в упаковке, мм"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100000,
+            "description": "Длина в упаковке, мм"
+          },
+          "weight": {
+            "type": "number",
+            "minimum": 0.1,
+            "maximum": 10000000,
+            "description": "Вес в упаковке, г"
+          },
+          "price": {
+            "type": "number",
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 99999999,
+            "description": "Цена в рублях"
+          },
+          "old_price": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "minimum": 0.01,
+            "maximum": 99999999,
+            "description": "Зачёркнутая цена в рублях. Не передана — убирается"
+          },
+          "quantity": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Остаток на основном складе. Не передан — остаток не меняется"
+          },
+          "is_active": {
+            "type": "boolean",
+            "description": "Активность. Не передана — у существующего товара не меняется, новый создаётся снятым с продажи"
+          },
+          "variant_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 64,
+            "pattern": "^[0-9a-zA-Z_-]+$",
+            "description": "Код модели. Не передан — группировка не меняется, `null` выводит товар из группы",
+            "examples": [
+              "jkt-storm"
+            ]
+          },
+          "variant_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 64,
+            "description": "Цвет. Обязателен при коде модели",
+            "examples": [
+              "Зелёный"
+            ]
+          },
+          "variant_size": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 16,
+            "description": "Размер. Требует кода модели и цвета, должен входить в размерную сетку категории",
+            "examples": [
+              "M"
+            ]
+          },
+          "variant_sort": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Порядок цвета в модели, чем меньше — тем раньше"
+          }
+        }
+      },
+      "ProductImport": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "processing",
+              "completed",
+              "failed"
+            ],
+            "description": "* `processing` — позиции обрабатываются\n* `completed` — обработка завершена, результат по позициям — в `items`\n* `failed` — импорт не выполнен целиком, причина — в `error`\n* `queued` — бывает только у импорта файлом из панели продавца\n"
+          },
+          "total_items": {
+            "type": "integer",
+            "description": "Позиций в импорте"
+          },
+          "processed_items": {
+            "type": "integer",
+            "description": "Обработано позиций (только в `GET /imports/{import}`)"
+          },
+          "imported_count": {
+            "type": "integer",
+            "description": "Создано или изменено товаров"
+          },
+          "failed_count": {
+            "type": "integer",
+            "description": "Позиций с ошибкой"
+          },
+          "warned_count": {
+            "type": "integer",
+            "description": "Сохранено с предупреждениями"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Причина, если импорт не выполнен целиком"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "ImportItem": {
+        "type": "object",
+        "properties": {
+          "index": {
+            "type": "integer",
+            "description": "Номер позиции в `items` запроса, начиная с 1 (у импорта файлом — номер строки)"
+          },
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Артикул; null — если он некорректен"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "imported",
+              "failed"
+            ],
+            "description": "* `pending` — ещё не обработана\n* `imported` — товар создан или изменён\n* `failed` — позиция не применена, причина — в `error`\n"
+          },
+          "product_number": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Номер товара на площадке"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "warnings": {
+            "type": "array",
+            "description": "Предупреждения: позиция применена, но не полностью (например, не скачалось фото)",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ImportResponse": {
+        "type": "object",
+        "properties": {
+          "import": {
+            "$ref": "#/components/schemas/ProductImport"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ImportItem"
+            }
+          },
+          "pagination": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer"
+              },
+              "per_page": {
+                "type": "integer"
+              },
+              "current_page": {
+                "type": "integer"
+              },
+              "last_page": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      },
+      "ProductsDeleteRequest": {
+        "type": "object",
+        "required": [
+          "sku"
+        ],
+        "properties": {
+          "sku": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/Sku"
+            }
+          }
+        }
+      },
+      "DeleteResponse": {
+        "type": "object",
+        "required": [
+          "stats",
+          "issues"
+        ],
+        "properties": {
+          "stats": {
+            "type": "object",
+            "properties": {
+              "received": {
+                "type": "integer",
+                "description": "Получено артикулов"
+              },
+              "deleted": {
+                "type": "integer",
+                "description": "Удалено товаров"
+              },
+              "unknown": {
+                "type": "integer",
+                "description": "Артикул не найден у продавца"
+              },
+              "failed": {
+                "type": "integer",
+                "description": "Не удалено: есть заказы или внутренняя ошибка"
+              }
+            }
+          },
+          "issues": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "sku",
+                "code",
+                "message"
+              ],
+              "properties": {
+                "sku": {
+                  "type": "string"
+                },
+                "code": {
+                  "type": "string",
+                  "enum": [
+                    "sku_not_found",
+                    "has_orders",
+                    "delete_failed"
+                  ],
+                  "description": "* `sku_not_found` — у продавца нет товара с таким артикулом\n* `has_orders` — по товару есть заказы, он не удалён; снимите его с продажи через `is_active: false`\n* `delete_failed` — внутренняя ошибка, повторите позже\n"
+                },
+                "message": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      },
+      "StocksBatchRequest": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "session_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "ID открытой сессии. Не передан — разовое частичное обновление"
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/StockItem"
+            }
+          }
+        }
+      },
+      "StockItem": {
+        "type": "object",
+        "required": [
+          "sku",
+          "quantity"
+        ],
+        "properties": {
+          "sku": {
+            "$ref": "#/components/schemas/Sku"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Физический остаток на складе, включая единицы оплаченных, но не отгруженных заказов",
+            "examples": [
+              12
+            ]
+          },
+          "warehouse": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 255,
+            "description": "Код склада. Не передан — основной склад продавца",
+            "examples": [
+              "MSK-1"
+            ]
+          }
+        }
+      },
+      "Stats": {
+        "type": "object",
+        "description": "Счётчики обработки",
+        "properties": {
+          "received": {
+            "type": "integer",
+            "description": "Получено позиций"
+          },
+          "unknown": {
+            "type": "integer",
+            "description": "Артикул не найден у продавца"
+          },
+          "invalid": {
+            "type": "integer",
+            "description": "Пустой или слишком длинный артикул, неизвестный склад"
+          },
+          "duplicates": {
+            "type": "integer",
+            "description": "Повтор артикула в запросе, учтено первое вхождение"
+          },
+          "prices_updated": {
+            "type": "integer",
+            "description": "Изменено цен"
+          },
+          "stocks_updated": {
+            "type": "integer",
+            "description": "Изменено остатков"
+          },
+          "activated": {
+            "type": "integer",
+            "description": "Включено по явному is_active=true"
+          },
+          "deactivated": {
+            "type": "integer",
+            "description": "Снято с продажи (по is_active=false или при завершении сессии)"
+          },
+          "reactivated": {
+            "type": "integer",
+            "description": "Возвращено в продажу после деактивации по выгрузке"
+          }
+        }
+      },
+      "Issue": {
+        "type": "object",
+        "required": [
+          "sku",
+          "code",
+          "message"
+        ],
+        "properties": {
+          "sku": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "sku_invalid",
+              "sku_duplicated",
+              "sku_not_found",
+              "price_invalid",
+              "old_price_not_greater",
+              "warehouse_not_found",
+              "quantity_below_reserved",
+              "deactivate_guard"
+            ],
+            "description": "* `sku_invalid` — пустой или длиннее 64 символов, позиция пропущена\n* `sku_duplicated` — повтор в запросе, учтено первое вхождение\n* `sku_not_found` — у продавца нет товара с таким артикулом, позиция пропущена\n* `price_invalid` — цена не больше нуля, цена не изменена\n* `old_price_not_greater` — зачёркнутая цена не больше цены и убрана, цена применена\n* `warehouse_not_found` — склад не найден, остаток не изменён\n* `quantity_below_reserved` — остаток применён, но он меньше резерва под оплаченные заказы\n* `deactivate_guard` — деактивация при завершении сессии отменена защитой\n"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "BatchResponse": {
+        "type": "object",
+        "required": [
+          "run_id",
+          "session_id",
+          "stats",
+          "issues"
+        ],
+        "properties": {
+          "run_id": {
+            "type": "integer",
+            "description": "ID записи в журнале синхронизаций (для сессии — ID сессии)"
+          },
+          "session_id": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "stats": {
+            "$ref": "#/components/schemas/Stats"
+          },
+          "issues": {
+            "type": "array",
+            "description": "Все проблемы этого запроса",
+            "items": {
+              "$ref": "#/components/schemas/Issue"
+            }
+          }
+        }
+      },
+      "Session": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "api"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "running",
+              "completed",
+              "expired",
+              "cancelled"
+            ],
+            "description": "* `open` — принимает пачки\n* `running` — идёт завершение\n* `completed` — завершена\n* `expired` — не завершена за 6 часов, ничего не деактивировано\n* `cancelled` — отменена: открыта новая сессия или выключена модель REST API\n"
+          },
+          "is_snapshot": {
+            "type": "boolean"
+          },
+          "stats": {
+            "$ref": "#/components/schemas/Stats"
+          },
+          "issues_count": {
+            "type": "integer"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SessionWithIssues": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Session"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "issues": {
+                "type": "array",
+                "description": "Первые 200 проблем за всю сессию",
+                "items": {
+                  "$ref": "#/components/schemas/Issue"
+                }
+              }
+            }
+          }
+        ]
+      },
+      "DeactivationResult": {
+        "type": "object",
+        "required": [
+          "deactivated",
+          "skipped"
+        ],
+        "properties": {
+          "deactivated": {
+            "type": "integer",
+            "description": "Сколько товаров снято с продажи"
+          },
+          "skipped": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "disabled",
+              "empty_snapshot",
+              "guard",
+              null
+            ],
+            "description": "Почему деактивация не выполнялась:\n* `disabled` — флаг «Деактивировать всё, чего нет в выгрузке» выключен\n* `empty_snapshot` — в сессии не нашлось ни одного вашего товара\n* `guard` — пропало больше 50 % активных товаров, выгрузка сочтена неполной\n* `null` — деактивация выполнена (возможно, деактивировать было нечего)\n"
+          }
+        }
+      },
+      "Warehouse": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "examples": [
+              "MSK-1"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "is_active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "PingResponse": {
+        "type": "object",
+        "properties": {
+          "seller": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "integer"
+              },
+              "name": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              }
+            }
+          },
+          "key": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "prefix": {
+                "type": "string",
+                "examples": [
+                  "k3m9x2ab"
+                ]
+              },
+              "scopes": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "products:write",
+                    "stocks:write"
+                  ]
+                }
+              },
+              "expires_at": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            }
+          },
+          "deactivate_missing": {
+            "type": "boolean",
+            "description": "Включён ли флаг «Деактивировать всё, чего нет в выгрузке»"
+          },
+          "warehouses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Warehouse"
+            }
+          },
+          "limits": {
+            "type": "object",
+            "properties": {
+              "max_batch_items": {
+                "type": "integer",
+                "examples": [
+                  1000
+                ]
+              },
+              "requests_per_minute": {
+                "type": "integer",
+                "examples": [
+                  120
+                ]
+              },
+              "session_ttl_hours": {
+                "type": "integer",
+                "examples": [
+                  6
+                ]
+              }
+            }
+          }
+        }
+      },
+      "ProductStock": {
+        "type": "object",
+        "properties": {
+          "warehouse": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "examples": [
+              "MSK-1"
+            ]
+          },
+          "quantity": {
+            "type": "integer",
+            "description": "Физический остаток"
+          },
+          "reserved": {
+            "type": "integer",
+            "description": "Резерв под заказы, ещё не переданные перевозчику"
+          },
+          "available": {
+            "type": "integer",
+            "description": "Доступно к продаже: max(0, quantity − reserved)"
+          }
+        }
+      },
+      "ProductState": {
+        "type": "object",
+        "properties": {
+          "sku": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "price": {
+            "type": "number"
+          },
+          "old_price": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "deactivated_as_missing": {
+            "type": "boolean",
+            "description": "Снят с продажи, потому что отсутствовал в полной выгрузке"
+          },
+          "stocks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductStock"
+            }
+          }
+        }
+      },
+      "ProductsListResponse": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProductState"
+            }
+          },
+          "pagination": {
+            "type": "object",
+            "properties": {
+              "total": {
+                "type": "integer"
+              },
+              "per_page": {
+                "type": "integer"
+              },
+              "current_page": {
+                "type": "integer"
+              },
+              "last_page": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
